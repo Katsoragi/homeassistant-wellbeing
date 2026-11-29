@@ -28,6 +28,7 @@ from pyelectroluxgroup.appliance import Appliance as ApiAppliance
 # appliance by 15-20 s and live stream events for other properties would
 # otherwise overwrite the optimistic value in the meantime.
 OPTIMISTIC_TTL = 25
+INTERACTIVE_MAPS_TTL = 21600  # 6 hours cache to avoid Electrolux 429 rate limits
 
 
 def _normalize(value):
@@ -1231,6 +1232,7 @@ class WellbeingApiClient:
         self._livestream_revision = 0
         self._livestream_updates: dict[str, dict[str, tuple[int, object]]] = {}
         self._interactive_maps: dict[str, list[dict]] = {}
+        self._interactive_maps_ts: dict[str, float] = {}
         self._selected_maps: dict[str, str] = {}
         self._active_cleaning_zones: dict[str, list[str]] = {}
         self.map_revision: int = 0
@@ -1350,19 +1352,26 @@ class WellbeingApiClient:
             self._reapply_concurrent_livestream_updates(appliance, poll_revision)
 
             if appliance.type == Model.PUREi9.value:
-                try:
-                    async with asyncio.timeout(15):
-                        raw_maps = await appliance.async_get_interactive_maps()
-                    self._interactive_maps[appliance.id] = _serialize_interactive_maps(
-                        raw_maps
-                    )
-                    self.get_selected_map(appliance.id)
-                except Exception as err:
-                    _LOGGER.debug(
-                        "Could not refresh interactive maps for %s: %s",
-                        appliance.id,
-                        err,
-                    )
+                now = monotonic()
+                last_maps_ts = self._interactive_maps_ts.get(appliance.id, 0.0)
+                if (
+                    not self._interactive_maps.get(appliance.id)
+                    or (now - last_maps_ts) >= INTERACTIVE_MAPS_TTL
+                ):
+                    try:
+                        async with asyncio.timeout(15):
+                            raw_maps = await appliance.async_get_interactive_maps()
+                        self._interactive_maps[appliance.id] = (
+                            _serialize_interactive_maps(raw_maps)
+                        )
+                        self._interactive_maps_ts[appliance.id] = now
+                        self.get_selected_map(appliance.id)
+                    except Exception as err:
+                        _LOGGER.debug(
+                            "Could not refresh interactive maps for %s: %s",
+                            appliance.id,
+                            err,
+                        )
 
                 r_status = (appliance.state or {}).get("robotStatus")
                 if r_status in (9, 10, 11):
@@ -1540,10 +1549,14 @@ class WellbeingApiClient:
             return []
 
         if appliance.type == Model.PUREi9.value:
-            api_maps = await appliance.async_get_interactive_maps()
-            return list(
-                dict.fromkeys(m.name for m in api_maps if getattr(m, "name", None))
-            )
+            maps = self.get_interactive_maps(pnc_id)
+            if not maps:
+                async with asyncio.timeout(15):
+                    raw_maps = await appliance.async_get_interactive_maps()
+                maps = _serialize_interactive_maps(raw_maps)
+                self._interactive_maps[pnc_id] = maps
+                self._interactive_maps_ts[pnc_id] = monotonic()
+            return [m["name"] for m in maps if m.get("name")]
 
         if (
             appliance.type == Model.Robot700series.value

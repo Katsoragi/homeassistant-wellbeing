@@ -141,11 +141,17 @@ class WellbeingVacuum(WellbeingEntity, StateVacuumEntity):
         all_maps = self.api.get_interactive_maps(self.pnc_id)
 
         active_zones = []
+        avoid_zones = []
         if selected_map:
             active_zones = [
                 z["name"]
                 for z in selected_map.get("zones", [])
                 if z.get("type") == "clean"
+            ]
+            avoid_zones = [
+                z["name"]
+                for z in selected_map.get("zones", [])
+                if z.get("type") == "avoid" and z.get("name")
             ]
 
         all_zones = []
@@ -165,6 +171,7 @@ class WellbeingVacuum(WellbeingEntity, StateVacuumEntity):
             "active_map_id": selected_map.get("id") if selected_map else None,
             "available_maps": [m["name"] for m in all_maps],
             "available_zones": active_zones,
+            "avoid_zones": avoid_zones,
             "all_zones": all_zones,
             "active_cleaning_zones": self.api.get_active_cleaning_zones(self.pnc_id),
         }

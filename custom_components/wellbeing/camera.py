@@ -45,6 +45,7 @@ MAX_SEGMENT_M = 0.65
 RAW_MAPS_PATH = Path("/config/.storage/wellbeing_raw_maps.json")
 AEG_CRED_PATH = Path("/config/.storage/wellbeing_aeg_credentials.json")
 _RAW_MAPS_CACHE: dict[str, Any] = {}
+_RAW_MAPS_LOADED: bool = False
 _FAILED_MAP_IDS: set[str] = set()
 
 
@@ -223,15 +224,30 @@ def _fetch_missing_raw_map(pnc_id: str, map_id: str) -> dict[str, Any] | None:
         return None
 
 
-def _get_raw_map(pnc_id: str, map_id: str | None) -> dict[str, Any] | None:
-    global _RAW_MAPS_CACHE
-    if not map_id:
-        return None
-    if not _RAW_MAPS_CACHE and RAW_MAPS_PATH.exists():
+def _load_raw_maps_cache() -> None:
+    """Load cached 3D-Vision raw maps from disk (must run in executor)."""
+    global _RAW_MAPS_CACHE, _RAW_MAPS_LOADED
+    if _RAW_MAPS_LOADED:
+        return
+    _RAW_MAPS_LOADED = True
+    if RAW_MAPS_PATH.exists():
         try:
             _RAW_MAPS_CACHE = json.loads(RAW_MAPS_PATH.read_text())
         except Exception as err:
             _LOGGER.warning("Could not load cached_raw_maps.json: %s", err)
+
+
+def _get_cached_raw_map(pnc_id: str, map_id: str | None) -> dict[str, Any] | None:
+    """Read raw map strictly from in-memory cache without blocking I/O."""
+    if not map_id:
+        return None
+    return _RAW_MAPS_CACHE.get(pnc_id, {}).get("maps", {}).get(map_id)
+
+
+def _get_raw_map(pnc_id: str, map_id: str | None) -> dict[str, Any] | None:
+    if not map_id:
+        return None
+    _load_raw_maps_cache()
     res = _RAW_MAPS_CACHE.get(pnc_id, {}).get("maps", {}).get(map_id)
     if res is None:
         res = _fetch_missing_raw_map(pnc_id, map_id)
@@ -300,6 +316,7 @@ async def async_setup_entry(hass, entry, async_add_devices):
     appliances = coordinator.data.get("appliances", None)
 
     if appliances is not None:
+        await hass.async_add_executor_job(_load_raw_maps_cache)
         cameras = [
             WellbeingMapCamera(coordinator, entry, pnc_id)
             for pnc_id, appliance in appliances.appliances.items()
@@ -351,7 +368,7 @@ class WellbeingMapCamera(WellbeingEntity, Camera):
     def extra_state_attributes(self) -> dict[str, Any]:
         selected_map = self.api.get_selected_map(self.pnc_id)
         all_maps = self.api.get_interactive_maps(self.pnc_id)
-        raw_map = _get_raw_map(
+        raw_map = _get_cached_raw_map(
             self.pnc_id, selected_map.get("id") if selected_map else None
         )
         zones = []
